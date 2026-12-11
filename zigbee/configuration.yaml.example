@@ -1,0 +1,50 @@
+# ARGUS - Zigbee2MQTT Configuration
+#
+# Reference version: Zigbee2MQTT 2.14.3
+#
+# Install as:
+# /opt/zigbee2mqtt/data/configuration.yaml
+#
+# Review all settings before starting Zigbee2MQTT.
+
+version: 5
+
+homeassistant:
+  enabled: true
+
+mqtt:
+  base_topic: argus
+  keepalive: 60
+  server: mqtts://127.0.0.1:18830
+
+  # Compatibility setting from the reference installation.
+  # See docs/SECURITY.md.
+  reject_unauthorized: false
+
+  # MQTT credentials are supplied by the systemd service
+  # using /etc/mqtt.env.
+
+serial:
+  # Replace with the actual coordinator device path.
+  port: /dev/serial/by-id/YOUR_ZIGBEE_COORDINATOR
+  adapter: zstack
+  disable_led: true
+
+frontend:
+  enabled: true
+  port: 8080
+  host: 0.0.0.0
+
+advanced:
+  log_level: info
+  channel: 11
+
+  # Generate unique parameters for a new Zigbee network.
+  # Preserve existing parameters when migrating a network.
+  network_key: GENERATE
+  pan_id: GENERATE
+  ext_pan_id: GENERATE
+
+  enable_external_js: false
+
+onboarding: false

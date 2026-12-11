@@ -1,0 +1,17 @@
+[Unit]
+Description=WiFi RSSI to MQTT publisher
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/wifi_rssi_mqtt.py
+WorkingDirectory=/usr/local/bin
+Restart=always
+RestartSec=10
+User=root
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/mqtt.env
+EnvironmentFile=/etc/wifi.env
+
+[Install]
+WantedBy=multi-user.target

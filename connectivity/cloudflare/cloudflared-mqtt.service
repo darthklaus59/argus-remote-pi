@@ -1,0 +1,13 @@
+[Unit]
+Description=Cloudflare Access TCP Proxy - MQTT
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/cloudflared access tcp --hostname mqtt.example.com --url 127.0.0.1:18831
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

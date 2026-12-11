@@ -1,0 +1,13 @@
+# ARGUS Python reference dependencies
+#
+# Reference Python version: 3.13.5
+#
+# Prefer distribution-provided packages on Debian
+# and Raspberry Pi OS.
+#
+# This file documents the reference package versions.
+# It is not intended for direct system-wide pip installation.
+
+paho-mqtt==2.1.0
+gpiozero==2.0.1
+lgpio==0.2.2.0

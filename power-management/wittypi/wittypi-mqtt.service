@@ -1,0 +1,15 @@
+[Unit]
+Description=Witty Pi MQTT Service for Home Assistant
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/wittypi
+ExecStart=/usr/bin/python3 /usr/local/bin/wittyPi_mqtt.py
+Restart=always
+RestartSec=10
+
+EnvironmentFile=/etc/mqtt.env
+
+[Install]
+WantedBy=multi-user.target

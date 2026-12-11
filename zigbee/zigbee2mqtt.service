@@ -1,0 +1,21 @@
+[Unit]
+Description=Zigbee2MQTT Argus Service
+Wants=network-online.target
+# After=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/zigbee2mqtt
+
+EnvironmentFile=/etc/mqtt.env
+Environment="NODE_TLS_REJECT_UNAUTHORIZED=0"
+
+ExecStart=/bin/sh -c 'export ZIGBEE2MQTT_CONFIG_MQTT_USER="$${MQTT_USERNAME}"; export ZIGBEE2MQTT_CONFIG_MQTT_PASSWORD="$${MQTT_PASSWORD}"; exec /usr/bin/npm start'
+
+Restart=always
+RestartSec=10
+# WatchdogSec=60s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,49 @@
+# Credentials and private configuration
+*.env
+.env
+.env.*
+!*.env.example
+!.env.example
+*.pem
+*.key
+*.log
+credentials.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Backups and archives
+*.bak
+*.old
+*.tar.gz
+*.zip
+
+# Editors
+.vscode/
+.idea/
+*~
+
+# Cloudflare credentials
+.cloudflared/
+cert.pem
+*-*-*-*-*.json
+
+# Zigbee2MQTT operational data
+zigbee/data/
+zigbee/configuration.yaml
+coordinator_backup.json
+database.db
+database.db.backup
+state.json
+
+# Local deployment configuration
+connectivity/cloudflare/config.yml
+*.nmconnection
+
+# Test artifacts
+.pytest_cache/
+.coverage
+htmlcov/

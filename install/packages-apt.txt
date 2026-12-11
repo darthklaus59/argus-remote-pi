@@ -1,0 +1,15 @@
+# ARGUS operating system dependencies
+
+python3
+python3-paho-mqtt
+python3-gpiozero
+python3-lgpio
+
+network-manager
+openssh-server
+iproute2
+git
+curl
+ca-certificates
+sudo
+iw

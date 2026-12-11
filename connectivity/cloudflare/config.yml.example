@@ -1,0 +1,28 @@
+# ARGUS - Cloudflare Tunnel Configuration
+#
+# Install as /etc/cloudflared/config.yml
+#
+# Replace the tunnel ID, credential file path and
+# example hostnames with installation-specific values.
+
+tunnel: YOUR_TUNNEL_ID
+credentials-file: /etc/cloudflared/YOUR_TUNNEL_ID.json
+
+# Local metrics and readiness endpoint
+metrics: 127.0.0.1:20241
+
+ingress:
+  # SSH remote maintenance
+  - hostname: argus.example.com
+    service: ssh://localhost:22
+
+  # Zigbee2MQTT Web UI
+  - hostname: z2m.example.com
+    service: http://localhost:8080
+
+  # UUGear Web Interface / WebSocket
+  - hostname: app.example.com
+    service: http://localhost:8000
+
+  # Catch-all rule
+  - service: http_status:404

@@ -1,0 +1,16 @@
+[Unit]
+Description=Vodafone Hotspot Automatic Login Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/vdf-login.env
+ExecStart=/usr/bin/python3 /usr/local/bin/vdf-login.py
+# Optional: Retry if the hotspot captive portal takes a moment to respond after boot
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

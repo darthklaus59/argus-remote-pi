@@ -1,0 +1,12 @@
+[Unit]
+Description=Run Vodafone Hotspot Login periodically
+After=network-online.target
+
+[Timer]
+# Läuft 2 Minuten nach dem Boot und danach alle 10 Minuten
+OnBootSec=2min
+OnUnitActiveSec=10min
+Unit=vdf-login.service
+
+[Install]
+WantedBy=timers.target
