@@ -1,5 +1,7 @@
 # ARGUS Remote Pi
-
+<p align="center">
+  <img src="assets/argus-logo.png" alt="ARGUS Remote Pi">
+</p>
 A Raspberry Pi based remote IoT gateway for autonomous operation
 at locations without a conventional internet connection.
 
