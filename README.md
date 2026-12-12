@@ -232,6 +232,7 @@ documented separately.
 - [Zigbee2MQTT integration](zigbee/README.md)
 - [Security considerations](docs/SECURITY.md)
 - [UUGear WebSocket fix](power-management/wittypi/uwi/UWI-WEBSOCKET-FIX.md)
+- [Development roadmap and future extensions](docs/ROADMAP.md)
 
 
 ## Security
