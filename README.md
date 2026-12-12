@@ -73,7 +73,12 @@ Integration with the UUGear Witty Pi 4 power management board.
 
 - Two configurable GPIO light channels.
 - Active-low GPIO support.
-- Local alarm state machine.
+- Local alarm state machine with edge-based alarm processing.
+- Dynamic Zigbee2MQTT contact, tamper and motion sensor discovery.
+- Direct processing of Zigbee sensor events on ARGUS.
+- Home Assistant alarm panel state synchronization.
+- Local hardware acknowledgement with MQTT panel disarm request.
+- Local entry delay and GPIO siren activation.
 - Alarm loop monitoring.
 - Local acknowledgement button.
 - Entry and exit grace periods.
@@ -132,7 +137,7 @@ access even when wireless connectivity is unavailable.
 |-----------|---------|
 | Vodafone Login | 5.0.0 |
 | Wi-Fi RSSI MQTT | 6.2.4 |
-| Witty Pi MQTT | 1.6.4 |
+| Witty Pi MQTT | 1.7.0 |
 | Cloudflared | External dependency |
 | Zigbee2MQTT | External dependency |
 | Witty Pi Software | External dependency |

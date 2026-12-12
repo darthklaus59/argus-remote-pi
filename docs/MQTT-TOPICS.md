@@ -345,8 +345,6 @@ All topics in this section are incoming.
 | argus/wittypi/command/refresh | PRESS | 0 |
 | argus/wittypi/command/apt_upgrade | PRESS | 1 |
 | argus/wittypi/command/time_sync | PRESS | 0 |
-| argus/wittypi/command/rtc_to_sys | PRESS | 0 |
-| argus/wittypi/command/sys_to_rtc | PRESS | 0 |
 
 Command payloads are evaluated without case
 sensitivity.
@@ -482,7 +480,7 @@ alarm controller.
 | entry_delay | Entry delay active |
 | intrusion | Intrusion alarm state |
 | fire | Fire alarm state |
-| tamper | Current-loop tamper alarm state |
+| tamper | Current-loop or external sensor tamper alarm state |
 
 The alarm state and the actual siren output are
 separate values.
@@ -604,6 +602,124 @@ Invokes the local acknowledge-or-disarm function.
 
 The resulting state depends on the internal
 alarm controller logic.
+
+
+### External Tamper Sensor
+
+    argus/alarm/tamper/state
+
+| Condition | Accepted payloads |
+|---|---|
+| Tamper active | ON, TAMPER, OPEN, TRUE, 1 |
+| Tamper cleared | OFF, CLEAR, CLOSED, FALSE, 0 |
+
+External tamper events are evaluated directly by the local
+alarm controller, independently of the armed/disarmed panel state.
+
+Subscription QoS: 1.
+
+### Home Assistant Alarm Panel State
+
+    argus/alarm/panel/state
+
+The local controller receives the current Home Assistant alarm
+panel state through this topic.
+
+Recognized armed states:
+
+- armed_away
+- armed_home
+- armed_night
+- armed_vacation
+- armed_custom_bypass
+- pending
+- triggered
+
+Door and motion events initiate the local entry delay only
+when the panel is in one of these states.
+
+Subscription QoS: 1.
+
+### Local Panel Disarm Request
+
+    argus/alarm/panel/command
+
+| Payload | QoS | Retained |
+|---|---|---|
+| DISARM | 1 | No |
+
+Local acknowledgement requests Home Assistant panel disarming
+through this topic.
+
+An active fire alarm prevents acknowledgement and suppresses
+the panel disarm request.
+
+Home Assistant automations are required to synchronize the
+panel state and process the disarm request.
+
+### Dynamic Zigbee2MQTT Sensor Discovery
+
+    argus/bridge/devices
+
+The controller parses the Zigbee2MQTT device inventory and
+automatically discovers devices exposing the following properties:
+
+| Property | Local function |
+|---|---|
+| contact | Door/contact monitoring |
+| tamper | External sabotage detection |
+| occupancy | Motion detection |
+
+The controller subscribes dynamically to:
+
+    argus/<friendly_name>
+
+Device subscription QoS: 1.
+
+Contact state transitions are evaluated as door opening or
+closing events. The first received contact state establishes
+the initial baseline.
+
+Active tamper and occupancy events are evaluated according
+to the local alarm state machine.
+
+Dynamic device subscriptions are restored after MQTT reconnection.
+
+### Local Alarm Processing
+
+The alarm decision is performed on ARGUS rather than requiring
+a Home Assistant automation for each Zigbee sensor event.
+
+The local controller manages:
+
+- Armed-state evaluation.
+- 30-second garage grace window.
+- 30-second entry delay.
+- GPIO siren activation.
+- Local hardware acknowledgement.
+- Intrusion alarm latching.
+- 180-second siren runtime limit.
+
+The existing remote MQTT broker architecture still requires
+network connectivity for Zigbee MQTT event delivery.
+
+Local alarm processing does not yet provide fully autonomous
+Zigbee operation during an internet outage.
+
+### Simplified Time Synchronization
+
+Witty Pi MQTT v1.7.0 provides a single network time
+synchronization command:
+
+    argus/wittypi/command/time_sync
+
+The Home Assistant entity is named:
+
+    Witty Pi Sync Network Time
+
+The previous individual RTC-to-system and system-to-RTC
+MQTT commands have been intentionally removed.
+
 
 ## 17. Zigbee2MQTT Integration
 

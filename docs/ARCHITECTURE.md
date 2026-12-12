@@ -141,7 +141,7 @@ Responsibilities:
 
 ### Witty Pi MQTT
 
-Version: 1.6.4
+Version: 1.7.0
 
 Responsibilities:
 
@@ -151,6 +151,10 @@ Responsibilities:
 - RTC and system time management.
 - GPIO light control.
 - Local alarm state machine.
+- Dynamic Zigbee2MQTT sensor discovery.
+- Edge-based contact, motion and tamper processing.
+- Home Assistant alarm panel synchronization.
+- Local GPIO siren control and acknowledgement.
 - Operating system update management.
 - Home Assistant MQTT Discovery.
 
@@ -263,3 +267,46 @@ reviewed against the original source export.
 
 Full installation, offline operation, service recovery
 and security validation remain pending.
+
+
+## Local Alarm Edge Processing (v1.7.0)
+
+ARGUS evaluates Zigbee sensor events directly on the remote
+Raspberry Pi, reducing the dependency on individual
+Home Assistant alarm automations.
+
+```text
+Zigbee Sensors
+      |
+      v
+Zigbee2MQTT
+      |
+      v
+MQTT Broker
+      |
+      v
+ARGUS Local Alarm Controller
+      |
+      +-- Dynamic sensor discovery
+      +-- Contact and motion evaluation
+      +-- Tamper detection
+      +-- Local entry delay
+      +-- GPIO siren
+      +-- Hardware acknowledgement
+      |
+      +<-> Home Assistant Alarm Panel
+```
+
+Home Assistant provides the supervisory alarm panel, while
+ARGUS performs local alarm decisions and controls the siren.
+
+The hardware acknowledgement button can also request
+Home Assistant panel disarming through MQTT.
+
+With the current remote MQTT broker architecture, Zigbee
+sensor delivery still depends on network connectivity.
+
+A future local MQTT broker architecture could further
+improve autonomous operation during connectivity outages.
+
+The controller is not a certified security or fire alarm system.

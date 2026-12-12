@@ -64,6 +64,7 @@ def load_test_methods():
         "ALARM_LOOP_STATE_TOPIC": "test/alarm/loop/state",
         "ALARM_BUTTON_STATE_TOPIC": "test/alarm/button/state",
         "ALARM_GRACE_ACTIVE_TOPIC": "test/alarm/grace/active",
+        "ALARM_PANEL_COMMAND_TOPIC": "test/alarm/panel/command",
     }
 
     module = ast.Module(
@@ -95,7 +96,9 @@ class AlarmControllerTests(unittest.TestCase):
         self.alarm.fire_active = False
         self.alarm.siren_on = True
         self.alarm.entry_deadline = 100.0
-        self.alarm.grace_until = 0.0
+        self.alarm.grace_until = time.monotonic() + 30.0
+        self.alarm.panel_state = "armed_away"
+        self.alarm.intrusion_latched = True
         self.alarm.loop_intact = True
         self.alarm.button_closed = True
         self.alarm._last_published_signature = None
@@ -144,9 +147,20 @@ class AlarmControllerTests(unittest.TestCase):
         self.assertEqual(self.alarm.state, self.states.IDLE)
         self.assertFalse(self.alarm.siren_on)
         self.assertEqual(self.alarm.entry_deadline, 0.0)
+        self.assertEqual(self.alarm.grace_until, 0.0)
+        self.assertFalse(self.alarm.intrusion_latched)
+        self.assertEqual(self.alarm.panel_state, "disarmed")
         self.alarm._set_siren.assert_called_once()
+
         self.assertEqual(
-            self.alarm._mqtt_client.publish.call_count, 5
+            self.alarm._mqtt_client.publish.call_count, 6
+        )
+
+        self.alarm._mqtt_client.publish.assert_called_with(
+            "test/alarm/panel/command",
+            "DISARM",
+            qos=1,
+            retain=False,
         )
 
     def test_active_fire_acknowledgement(self):
@@ -157,10 +171,19 @@ class AlarmControllerTests(unittest.TestCase):
 
         self.assertEqual(self.alarm.state, self.states.FIRE)
         self.assertTrue(self.alarm.siren_on)
+        self.assertEqual(self.alarm.panel_state, "armed_away")
         self.alarm._set_siren.assert_not_called()
+
         self.assertEqual(
             self.alarm._mqtt_client.publish.call_count, 5
         )
+
+        topics = [
+            call.args[0]
+            for call in self.alarm._mqtt_client.publish.call_args_list
+        ]
+
+        self.assertNotIn("test/alarm/panel/command", topics)
 
     def test_acknowledgement_without_mqtt(self):
         self.alarm._mqtt_client = None
@@ -169,6 +192,37 @@ class AlarmControllerTests(unittest.TestCase):
 
         self.assertEqual(self.alarm.state, self.states.IDLE)
         self.assertFalse(self.alarm.siren_on)
+        self.assertEqual(self.alarm.panel_state, "disarmed")
+
+    def test_entry_delay_acknowledgement(self):
+        self.alarm.state = self.states.ENTRY_DELAY
+        self.alarm.siren_on = False
+
+        self.acknowledge_with_timeout()
+
+        self.assertEqual(self.alarm.state, self.states.IDLE)
+        self.assertFalse(self.alarm.siren_on)
+        self.assertEqual(self.alarm.entry_deadline, 0.0)
+        self.assertEqual(self.alarm.panel_state, "disarmed")
+
+        self.alarm._mqtt_client.publish.assert_called_with(
+            "test/alarm/panel/command",
+            "DISARM",
+            qos=1,
+            retain=False,
+        )
+
+    def test_active_fire_without_mqtt(self):
+        self.alarm._mqtt_client = None
+        self.alarm.state = self.states.FIRE
+        self.alarm.fire_active = True
+
+        self.acknowledge_with_timeout()
+
+        self.assertEqual(self.alarm.state, self.states.FIRE)
+        self.assertTrue(self.alarm.siren_on)
+        self.assertEqual(self.alarm.panel_state, "armed_away")
+        self.alarm._set_siren.assert_not_called()
 
 
 if __name__ == "__main__":

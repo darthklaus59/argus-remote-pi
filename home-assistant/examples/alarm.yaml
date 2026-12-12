@@ -1,0 +1,19 @@
+# ARGUS Remote Pi
+# Home Assistant manual alarm panel example
+#
+# Include under alarm_control_panel.
+# Define alarm_code in secrets.yaml.
+# MQTT synchronization automations are required separately.
+
+- platform: manual
+  name: Argus Garage
+  code: !secret alarm_code
+  code_arm_required: true
+  arming_time: 30
+  delay_time: 20
+  trigger_time: 300
+  disarmed:
+    trigger_time: 0
+  armed_home:
+    arming_time: 10
+    delay_time: 15

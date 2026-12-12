@@ -3,16 +3,17 @@
 
 # ==============================================================================
 # Script Name: wittyPi_mqtt.py
-# Version: V1.6.5
+# Version: V1.7.0
 # Description:
 # Reads real Witty Pi telemetry, CPU temperature, voltage thresholds, and RTC/System
 # time status from /opt/wittypi, calculates LiFePO4 battery SoC with dynamic
 # IR-drop compensation, controls configurable 2-channel on/off GPIO lights (no PWM),
 # runs a local fail-safe alarm & siren state machine (GPIO 23 active-LOW button,
 # GPIO 24 active-LOW loop monitor, GPIO 25 active-LOW siren with 30s grace/entry
-# window and hard 180s auto-cutoff), reports OS APT updates, reboot status, and
-# cloudflared version, publishes values via MQTT with TLS (Port 18830), and
-# registers entities in Home Assistant via MQTT Discovery.
+# window, button disarm within 30s, tamper & panel state handling, and hard
+# 180s auto-cutoff), reports OS APT updates, reboot status, and cloudflared
+# version, publishes values via MQTT with TLS (Port 18830), and registers
+# entities in Home Assistant via MQTT Discovery.
 # ==============================================================================
 
 import os
@@ -32,11 +33,14 @@ import paho.mqtt.client as mqtt
 # Script & MQTT configuration
 # ==============================================================================
 
-VERSION = "1.6.5"
+VERSION = "1.7.0"
 
+MQTT_BROKER = "127.0.0.1"
+MQTT_PORT = 18830
+
+# Load MQTT credentials from environment
 MQTT_BROKER = os.environ.get("MQTT_BROKER", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("MQTT_PORT", "18830"))
-
 MQTT_USERNAME = os.environ["MQTT_USERNAME"]
 MQTT_PASSWORD = os.environ["MQTT_PASSWORD"]
 
@@ -70,14 +74,10 @@ APT_UPDATES_TOPIC = f"{MQTT_TOPIC_PREFIX}/apt_updates"
 REBOOT_REQUIRED_TOPIC = f"{MQTT_TOPIC_PREFIX}/reboot_required"
 APT_UPGRADE_COMMAND_TOPIC = f"{MQTT_TOPIC_PREFIX}/command/apt_upgrade"
 
-# Time status topics
+# Time status & command topics
 SYS_TIME_TOPIC = f"{MQTT_TOPIC_PREFIX}/system_time"
 RTC_TIME_TOPIC = f"{MQTT_TOPIC_PREFIX}/rtc_time"
-
-# Time command topics for Home Assistant buttons
 TIME_SYNC_COMMAND_TOPIC = f"{MQTT_TOPIC_PREFIX}/command/time_sync"
-RTC_TO_SYS_COMMAND_TOPIC = f"{MQTT_TOPIC_PREFIX}/command/rtc_to_sys"
-SYS_TO_RTC_COMMAND_TOPIC = f"{MQTT_TOPIC_PREFIX}/command/sys_to_rtc"
 
 # Battery SoC & Remote Pack Count Configuration (1 = 12.8V, 2 = 25.6V)
 BATTERY_SOC_TOPIC = f"{MQTT_TOPIC_PREFIX}/battery_soc"
@@ -87,7 +87,7 @@ BATTERY_PACKS_STATE_TOPIC = f"{MQTT_TOPIC_PREFIX}/battery_packs/state"
 REBOOT_COMMAND_TOPIC = f"{MQTT_TOPIC_PREFIX}/command/reboot"
 REFRESH_COMMAND_TOPIC = f"{MQTT_TOPIC_PREFIX}/command/refresh"
 
-# Local alarm, door, fire, garage grace, button, loop & siren topics
+# Local alarm, door, tamper, fire, panel, garage grace, button, loop & siren topics
 ALARM_STATE_TOPIC = f"{ALARM_TOPIC_PREFIX}/state"
 ALARM_SIREN_STATE_TOPIC = f"{ALARM_TOPIC_PREFIX}/siren/state"
 ALARM_SIREN_SET_TOPIC = f"{ALARM_TOPIC_PREFIX}/siren/set"
@@ -96,9 +96,15 @@ ALARM_BUTTON_STATE_TOPIC = f"{ALARM_TOPIC_PREFIX}/button/state"
 ALARM_GRACE_ACTIVE_TOPIC = f"{ALARM_TOPIC_PREFIX}/grace/active"
 ALARM_GRACE_START_TOPIC = f"{ALARM_TOPIC_PREFIX}/grace/start"
 ALARM_DOOR_STATE_TOPIC = f"{ALARM_TOPIC_PREFIX}/door/state"
+ALARM_TAMPER_STATE_TOPIC = f"{ALARM_TOPIC_PREFIX}/tamper/state"
 ALARM_MOTION_STATE_TOPIC = f"{ALARM_TOPIC_PREFIX}/motion/state"
 ALARM_FIRE_STATE_TOPIC = f"{ALARM_TOPIC_PREFIX}/fire/state"
+ALARM_PANEL_STATE_TOPIC = f"{ALARM_TOPIC_PREFIX}/panel/state"
+ALARM_PANEL_COMMAND_TOPIC = f"{ALARM_TOPIC_PREFIX}/panel/command"
 ALARM_RESET_COMMAND_TOPIC = f"{ALARM_TOPIC_PREFIX}/command/reset"
+
+# Zigbee2MQTT bridge devices topic for dynamic sensor discovery
+ZIGBEE_BRIDGE_DEVICES_TOPIC = "argus/bridge/devices"
 
 # Locks to serialize MQTT publishes and APT upgrade operations
 publish_lock = threading.Lock()
@@ -557,12 +563,14 @@ class LocalAlarmController:
         self.loop_device.when_pressed = self._on_loop_restored_cb
 
         self.state = AlarmState.IDLE
+        self.panel_state = "disarmed"
         self.grace_until = 0.0
         self.entry_deadline = 0.0
         self.siren_started_at = 0.0
         self.siren_on = False
         self.intrusion_latched = False
         self.fire_active = False
+        self.tamper_active = False
         self.loop_intact = bool(self.loop_device.is_pressed)
         self.button_closed = bool(self.button_device.is_pressed)
 
@@ -580,10 +588,42 @@ class LocalAlarmController:
             self.entry_deadline = 0.0
             self.intrusion_latched = False
             self.fire_active = False
+            self.tamper_active = False
             self.loop_intact = bool(self.loop_device.is_pressed)
             self.button_closed = bool(self.button_device.is_pressed)
             if not self.loop_intact:
                 self._trigger_tamper_locked(time.monotonic())
+        self.publish_alarm_state(force=True)
+
+    def _is_panel_armed(self) -> bool:
+        # Intrusion entry delay only applies when the Home Assistant panel is armed
+        return self.panel_state in (
+            "armed_away",
+            "armed_home",
+            "armed_night",
+            "armed_vacation",
+            "armed_custom_bypass",
+            "pending",
+            "triggered",
+        )
+
+    def set_panel_state(self, new_state: str) -> None:
+        # Synchronize armed/disarmed state reported by Home Assistant
+        normalized = new_state.strip().lower()
+        with alarm_lock:
+            self.panel_state = normalized
+            print(f"Alarm panel state updated to: {self.panel_state}")
+            if normalized == "disarmed":
+                self.entry_deadline = 0.0
+                self.intrusion_latched = False
+                if self.state in (AlarmState.ENTRY_DELAY, AlarmState.INTRUSION):
+                    self._set_siren(False, time.monotonic())
+                    if self.fire_active:
+                        self.state = AlarmState.FIRE
+                    elif self.tamper_active or not self.loop_intact:
+                        self.state = AlarmState.TAMPER
+                    else:
+                        self.state = AlarmState.IDLE
         self.publish_alarm_state(force=True)
 
     def _on_button_pressed_cb(self) -> None:
@@ -626,17 +666,21 @@ class LocalAlarmController:
         self.publish_alarm_state(force=True)
 
     def handle_door_open(self, now: float | None = None) -> None:
+        # Door opening without disarming within ENTRY_DELAY_SECONDS (30s) triggers alarm
         current = time.monotonic() if now is None else now
         with alarm_lock:
+            if not self._is_panel_armed():
+                print(f"Door opened while panel is '{self.panel_state}'; entry delay skipped.")
+                return
             if current <= self.grace_until:
-                print("Door opened within 30s garage grace window; intrusion suppressed.")
+                print("Door opened within 30s garage grace window; entry delay suppressed.")
                 return
             if self.state in (AlarmState.FIRE, AlarmState.TAMPER, AlarmState.INTRUSION):
                 return
             if not self.intrusion_latched and self.state == AlarmState.IDLE:
                 self.state = AlarmState.ENTRY_DELAY
                 self.entry_deadline = current + self.entry_delay_seconds
-                print(f"Entry delay started ({self.entry_delay_seconds:.0f}s) after door open.")
+                print(f"Door opened: {self.entry_delay_seconds:.0f}s entry delay started (press button to disarm).")
         self.publish_alarm_state(force=True)
 
     def handle_door_closed(self) -> None:
@@ -647,12 +691,32 @@ class LocalAlarmController:
                 self.entry_deadline = 0.0
             elif self.state == AlarmState.INTRUSION:
                 self._set_siren(False, time.monotonic())
-                self.state = AlarmState.IDLE if self.loop_intact else AlarmState.TAMPER
+                if self.fire_active:
+                    self.state = AlarmState.FIRE
+                elif self.tamper_active or not self.loop_intact:
+                    self.state = AlarmState.TAMPER
+                else:
+                    self.state = AlarmState.IDLE
+        self.publish_alarm_state(force=True)
+
+    def handle_tamper_sensor(self, active: bool, now: float | None = None) -> None:
+        # Handle external contact/tamper binary sensor state changes (always active)
+        current = time.monotonic() if now is None else now
+        with alarm_lock:
+            self.tamper_active = active
+            if active:
+                print("External tamper sensor triggered!")
+                self._trigger_tamper_locked(current)
+            elif self.state == AlarmState.TAMPER and self.loop_intact:
+                self._set_siren(False, current)
+                self.state = AlarmState.FIRE if self.fire_active else AlarmState.IDLE
         self.publish_alarm_state(force=True)
 
     def handle_motion_detected(self, now: float | None = None) -> None:
         current = time.monotonic() if now is None else now
         with alarm_lock:
+            if not self._is_panel_armed():
+                return
             if current <= self.grace_until:
                 return
             if self.state in (AlarmState.FIRE, AlarmState.TAMPER, AlarmState.INTRUSION):
@@ -671,7 +735,10 @@ class LocalAlarmController:
                 self._set_siren(True, current)
             elif self.state == AlarmState.FIRE:
                 self._set_siren(False, current)
-                self.state = AlarmState.IDLE if self.loop_intact else AlarmState.TAMPER
+                if self.tamper_active or not self.loop_intact:
+                    self.state = AlarmState.TAMPER
+                else:
+                    self.state = AlarmState.IDLE
         self.publish_alarm_state(force=True)
 
     def set_siren_manual(self, active: bool, now: float | None = None) -> None:
@@ -684,10 +751,18 @@ class LocalAlarmController:
             else:
                 self._set_siren(False, current)
                 if self.state == AlarmState.INTRUSION:
-                    self.state = AlarmState.IDLE if self.loop_intact else AlarmState.TAMPER
+                    if self.fire_active:
+                        self.state = AlarmState.FIRE
+                    elif self.tamper_active or not self.loop_intact:
+                        self.state = AlarmState.TAMPER
+                    else:
+                        self.state = AlarmState.IDLE
         self.publish_alarm_state(force=True)
 
     def acknowledge_or_disarm(self) -> None:
+        # Acknowledge locally and request Home Assistant panel disarm.
+        should_disarm_panel = False
+
         with alarm_lock:
             now = time.monotonic()
 
@@ -696,6 +771,8 @@ class LocalAlarmController:
             else:
                 self._set_siren(False, now)
                 self.entry_deadline = 0.0
+                self.grace_until = 0.0
+                self.intrusion_latched = False
 
                 if self.state in (
                     AlarmState.ENTRY_DELAY,
@@ -704,7 +781,22 @@ class LocalAlarmController:
                 ):
                     self.state = AlarmState.IDLE
 
+                self.panel_state = "disarmed"
+                should_disarm_panel = True
+
+        # Publish outside alarm_lock to prevent recursive locking.
         self.publish_alarm_state(force=True)
+
+        if should_disarm_panel and self._mqtt_client is not None:
+            try:
+                self._mqtt_client.publish(
+                    ALARM_PANEL_COMMAND_TOPIC,
+                    "DISARM",
+                    qos=1,
+                    retain=False,
+                )
+            except Exception as e:
+                print(f"Error publishing panel DISARM command: {e}")
 
     def tick(self, now: float | None = None) -> None:
         current = time.monotonic() if now is None else now
@@ -723,7 +815,9 @@ class LocalAlarmController:
                 self.grace_until = 0.0
                 state_changed = True
 
+            # Trigger intrusion alarm once 30s entry delay expires without button press
             if self.state == AlarmState.ENTRY_DELAY and current >= self.entry_deadline:
+                print("30s entry delay expired without button disarm; triggering INTRUSION alarm.")
                 self.state = AlarmState.INTRUSION
                 self.entry_deadline = 0.0
                 self._set_siren(True, current)
@@ -798,6 +892,127 @@ class LocalAlarmController:
 alarm_controller = LocalAlarmController()
 
 # ==============================================================================
+# Dynamic Zigbee2MQTT Device Discovery & Payload Handler
+# ==============================================================================
+
+contact_topics = set()
+tamper_topics = set()
+motion_topics = set()
+subscribed_device_topics = set()
+
+last_contact_state = {}
+last_tamper_state = {}
+last_occupancy_state = {}
+
+
+def update_dynamic_zigbee_devices(client, payload: str) -> None:
+    # Parse argus/bridge/devices and subscribe dynamically to contact/tamper/motion topics
+    global contact_topics, tamper_topics, motion_topics
+    try:
+        devices = json.loads(payload)
+        if not isinstance(devices, list):
+            return
+
+        new_contact = set()
+        new_tamper = set()
+        new_motion = set()
+
+        for dev in devices:
+            if not isinstance(dev, dict):
+                continue
+            if dev.get("type") == "Coordinator" or dev.get("disabled"):
+                continue
+
+            friendly_name = dev.get("friendly_name")
+            if not friendly_name:
+                continue
+
+            topic = f"argus/{friendly_name}"
+            definition = dev.get("definition") or {}
+            exposes = definition.get("exposes") or []
+
+            exposed_props = set()
+
+            def _collect_props(items):
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    prop = item.get("property")
+                    if prop:
+                        exposed_props.add(prop)
+                    if isinstance(item.get("features"), list):
+                        _collect_props(item["features"])
+
+            _collect_props(exposes)
+
+            if "contact" in exposed_props:
+                new_contact.add(topic)
+            if "tamper" in exposed_props:
+                new_tamper.add(topic)
+            if "occupancy" in exposed_props:
+                new_motion.add(topic)
+
+        contact_topics = new_contact
+        tamper_topics = new_tamper
+        motion_topics = new_motion
+
+        target_topics = contact_topics | tamper_topics | motion_topics
+        for t in sorted(target_topics - subscribed_device_topics):
+            client.subscribe(t, qos=1)
+            subscribed_device_topics.add(t)
+            print(f"Dynamically subscribed to Zigbee device topic: {t}")
+
+        print(
+            f"Dynamic Zigbee map updated -> contact: {sorted(contact_topics)}, "
+            f"tamper: {sorted(tamper_topics)}, motion: {sorted(motion_topics)}"
+        )
+    except Exception as e:
+        print(f"Error parsing Zigbee2MQTT bridge devices payload: {e}")
+
+
+def handle_dynamic_zigbee_message(topic: str, payload: str) -> bool:
+    # Evaluate JSON state payloads for dynamically discovered Zigbee sensors
+    if topic not in subscribed_device_topics:
+        return False
+
+    try:
+        data = json.loads(payload)
+    except json.JSONDecodeError:
+        return False
+
+    if not isinstance(data, dict):
+        return True
+
+    if topic in contact_topics and "contact" in data:
+        contact_val = bool(data["contact"])
+        prev_val = last_contact_state.get(topic)
+        if prev_val != contact_val:
+            last_contact_state[topic] = contact_val
+            if prev_val is not None:
+                if contact_val:
+                    alarm_controller.handle_door_closed()
+                else:
+                    alarm_controller.handle_door_open()
+
+    if topic in tamper_topics and "tamper" in data:
+        tamper_val = bool(data["tamper"])
+        prev_val = last_tamper_state.get(topic)
+        if prev_val != tamper_val:
+            last_tamper_state[topic] = tamper_val
+            if prev_val is not None or tamper_val:
+                alarm_controller.handle_tamper_sensor(tamper_val)
+
+    if topic in motion_topics and "occupancy" in data:
+        occ_val = bool(data["occupancy"])
+        prev_val = last_occupancy_state.get(topic)
+        if prev_val != occ_val:
+            last_occupancy_state[topic] = occ_val
+            if occ_val:
+                alarm_controller.handle_motion_detected()
+
+    return True
+
+# ==============================================================================
 # MQTT Callbacks & Status
 # ==============================================================================
 
@@ -835,15 +1050,18 @@ def on_connect(client, userdata, flags, reason_code, properties=None):
     client.subscribe(BATTERY_PACKS_SET_TOPIC, qos=1)
     client.subscribe(BATTERY_PACKS_STATE_TOPIC, qos=1)
     client.subscribe(TIME_SYNC_COMMAND_TOPIC, qos=0)
-    client.subscribe(RTC_TO_SYS_COMMAND_TOPIC, qos=0)
-    client.subscribe(SYS_TO_RTC_COMMAND_TOPIC, qos=0)
     client.subscribe(REFRESH_COMMAND_TOPIC, qos=0)
     client.subscribe(ALARM_SIREN_SET_TOPIC, qos=1)
     client.subscribe(ALARM_GRACE_START_TOPIC, qos=1)
     client.subscribe(ALARM_DOOR_STATE_TOPIC, qos=1)
+    client.subscribe(ALARM_TAMPER_STATE_TOPIC, qos=1)
     client.subscribe(ALARM_MOTION_STATE_TOPIC, qos=1)
     client.subscribe(ALARM_FIRE_STATE_TOPIC, qos=1)
+    client.subscribe(ALARM_PANEL_STATE_TOPIC, qos=1)
     client.subscribe(ALARM_RESET_COMMAND_TOPIC, qos=1)
+    client.subscribe(ZIGBEE_BRIDGE_DEVICES_TOPIC, qos=1)
+    for t in sorted(subscribed_device_topics):
+        client.subscribe(t, qos=1)
     light_controller.subscribe_all(client)
     light_controller.publish_states(client)
     alarm_controller.publish_alarm_state(force=True)
@@ -854,6 +1072,13 @@ def on_message(client, userdata, msg):
         payload = msg.payload.decode("utf-8", errors="ignore").strip()
         upper = payload.upper()
         print("MQTT message received:", msg.topic, payload)
+
+        if msg.topic == ZIGBEE_BRIDGE_DEVICES_TOPIC:
+            update_dynamic_zigbee_devices(client, payload)
+            return
+
+        if handle_dynamic_zigbee_message(msg.topic, payload):
+            return
 
         if light_controller.handle_message(client, msg.topic, payload):
             return
@@ -868,21 +1093,9 @@ def on_message(client, userdata, msg):
             threading.Thread(target=_run_upgrade_worker, args=(client,), daemon=True).start()
 
         elif msg.topic == TIME_SYNC_COMMAND_TOPIC and upper == "PRESS":
-            print("Executing Network Time Synchronization (Option 3)...")
+            print("Executing Network Time Synchronization...")
             res = witty_reader.sync_network_time()
             print(f"Sync result: {res}")
-            publish_values(client)
-
-        elif msg.topic == RTC_TO_SYS_COMMAND_TOPIC and upper == "PRESS":
-            print("Writing RTC time to system (Option 2)...")
-            res = witty_reader.write_rtc_to_system()
-            print(f"Result: {res}")
-            publish_values(client)
-
-        elif msg.topic == SYS_TO_RTC_COMMAND_TOPIC and upper == "PRESS":
-            print("Writing system time to RTC (Option 1)...")
-            res = witty_reader.write_system_to_rtc()
-            print(f"Result: {res}")
             publish_values(client)
 
         elif msg.topic == BATTERY_PACKS_SET_TOPIC:
@@ -912,6 +1125,12 @@ def on_message(client, userdata, msg):
             elif upper in ("OFF", "CLOSED", "CLOSE", "FALSE", "0"):
                 alarm_controller.handle_door_closed()
 
+        elif msg.topic == ALARM_TAMPER_STATE_TOPIC:
+            if upper in ("ON", "TAMPER", "OPEN", "TRUE", "1"):
+                alarm_controller.handle_tamper_sensor(True)
+            elif upper in ("OFF", "CLEAR", "CLOSED", "FALSE", "0"):
+                alarm_controller.handle_tamper_sensor(False)
+
         elif msg.topic == ALARM_MOTION_STATE_TOPIC:
             if upper in ("ON", "DETECTED", "OCCUPIED", "TRUE", "1"):
                 alarm_controller.handle_motion_detected()
@@ -921,6 +1140,9 @@ def on_message(client, userdata, msg):
                 alarm_controller.handle_fire_alarm(True)
             elif upper in ("OFF", "CLEAR", "FALSE", "0"):
                 alarm_controller.handle_fire_alarm(False)
+
+        elif msg.topic == ALARM_PANEL_STATE_TOPIC:
+            alarm_controller.set_panel_state(payload)
 
         elif msg.topic == ALARM_SIREN_SET_TOPIC:
             if upper in ("ON", "TRUE", "1"):
@@ -1123,26 +1345,6 @@ def publish_discovery(client):
             "device": DEVICE_INFO,
         }), qos=0, retain=True)
 
-        client.publish(f"{HA_DISCOVERY_PREFIX}/button/argus_witty_rtc_to_sys/config", json.dumps({
-            "name": "Witty Pi Write RTC to System",
-            "unique_id": "argus_witty_rtc_to_sys",
-            "command_topic": RTC_TO_SYS_COMMAND_TOPIC,
-            "payload_press": "PRESS",
-            "icon": "mdi:clock-download",
-            "entity_category": "config",
-            "device": DEVICE_INFO,
-        }), qos=0, retain=True)
-
-        client.publish(f"{HA_DISCOVERY_PREFIX}/button/argus_witty_sys_to_rtc/config", json.dumps({
-            "name": "Witty Pi Write System to RTC",
-            "unique_id": "argus_witty_sys_to_rtc",
-            "command_topic": SYS_TO_RTC_COMMAND_TOPIC,
-            "payload_press": "PRESS",
-            "icon": "mdi:clock-upload",
-            "entity_category": "config",
-            "device": DEVICE_INFO,
-        }), qos=0, retain=True)
-
         client.publish(f"{HA_DISCOVERY_PREFIX}/button/argus_witty_refresh/config", json.dumps({
             "name": "Witty Pi Refresh Values",
             "unique_id": "argus_witty_refresh",
@@ -1317,7 +1519,8 @@ def publish_values(client):
             print(
                 f"Published Metrics -> Vin: {vin:.2f}V, Battery: {battery_soc}% ({battery_packs}x), "
                 f"Updates: {cached_apt_updates}, RebootReq: {reboot_required}, cloudflared: {cloudflared_ver}, "
-                f"Alarm: {alarm_controller.state.value}, Siren: {'ON' if alarm_controller.siren_on else 'OFF'}, "
+                f"Panel: {alarm_controller.panel_state}, Alarm: {alarm_controller.state.value}, "
+                f"Siren: {'ON' if alarm_controller.siren_on else 'OFF'}, "
                 f"LoopIntact: {alarm_controller.loop_intact}, ButtonClosed: {alarm_controller.button_closed}"
             )
         except Exception as e:
